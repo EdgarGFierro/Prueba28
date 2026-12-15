@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>DoorKeeper AI - Simulador Secuencial</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0b0f19; color: #e2e8f0; margin: 0; padding: 15px; display: flex; flex-direction: column; align-items: center; }
+    .topbar { width: 100%; max-width: 860px; display: flex; justify-content: space-between; align-items: center; background: #131b2e; padding: 12px 18px; border-radius: 10px; border: 1px solid #1e293b; margin-bottom: 12px; }
+    .badge { background: #1e293b; padding: 5px 10px; border-radius: 6px; font-size: 13px; color: #94a3b8; }
+    .badge b { color: #38bdf8; }
+    canvas { background: #070a12; border-radius: 12px; border: 1px solid #1e293b; box-shadow: 0 10px 30px rgba(0,0,0,0.6); width: 100%; max-width: 860px; display: block; }
+    .controls { width: 100%; max-width: 860px; background: #131b2e; padding: 14px; border-radius: 10px; border: 1px solid #1e293b; margin-top: 12px; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+    .ctrl-group { background: #0b0f19; padding: 10px; border-radius: 8px; border: 1px solid #1e293b; font-size: 12px; }
+    .ctrl-group input[type="range"] { width: 100%; margin-top: 5px; }
+    button { background: #2563eb; color: #fff; border: none; padding: 8px 12px; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 12px; }
+    button:hover { background: #1d4ed8; }
+    details { width: 100%; max-width: 860px; margin-top: 10px; background: #131b2e; border-radius: 8px; border: 1px solid #1e293b; padding: 10px 14px; font-size: 12px; }
+    summary { cursor: pointer; font-weight: bold; color: #94a3b8; }
+    textarea { width: 100%; height: 65px; background: #070a12; color: #38bdf8; border: 1px solid #1e293b; border-radius: 6px; padding: 8px; font-family: monospace; margin-top: 8px; }
+  </style>
+</head>
+<body>
+
+  <div class="topbar">
+    <div style="font-weight:bold; font-size:15px; letter-spacing:0.5px;">🚪 DOORKEEPER <span style="color:#38bdf8;">SIM</span></div>
+    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+      <div class="badge">Intento: <b id="uiGen">1</b></div>
+      <div class="badge">Puertas Abiertas: <b id="uiStreak">0 / 6</b></div>
+      <div class="badge">Récord Secuencia: <b id="uiBest">0 / 6</b></div>
+    </div>
+  </div>
+
+  <!-- Escenario Visual: Solo se ve el personaje intentando abrir las 6 puertas en orden -->
+  <canvas id="stage" width="860" height="360"></canvas>
+
+  <div class="controls">
+    <div class="ctrl-group">
+      <label>Velocidad de Simulación: <b id="lblSpeed">1x</b></label>
+      <input type="range" id="rngSpeed" min="1" max="50" value="1">
+    </div>
+    <div class="ctrl-group">
+      <label>Varianza Física (Masa/Aire): <b id="lblPhys">0.15</b></label>
+      <input type="range" id="rngPhys" min="1" max="50" value="15">
+    </div>
+    <div class="ctrl-group">
+      <label>Tasa de Ajuste Neuronal: <b id="lblMut">0.25</b></label>
+      <input type="range" id="rngMut" min="5" max="80" value="25">
+    </div>
+    <div class="ctrl-group" style="display:flex; flex-direction:column; gap:6px; justify-content:center;">
+      <div style="display:flex; gap:6px;">
+        <button id="btnPause" style="flex:1;">Pausar</button>
+        <button id="btnReset" style="background:#dc2626; flex:1;">Reiniciar</button>
+      </div>
+      <div style="display:flex; gap:6px;">
+        <button id="btnExport" style="background:#7c3aed; flex:1;">Guardar Modelo</button>
+        <button id="btnImport" style="background:#059669; flex:1;">Cargar Colab</button>
+        <input type="file" id="fileInput" accept=".json" style="display:none;">
+      </div>
+    </div>
+  </div>
+
+  <!-- Panel colapsable discreto para inyectar datos históricos (secuencias de 6 en orden) -->
+  <details>
+    <summary>⚙️ Parámetros de Sala y Secuencias de Entrenamiento</summary>
+    <div style="margin-top:8px; color:#94a3b8;">
+      Ingresa secuencias de 6 valores (1 al 54) en orden de aparición, una línea por evento (ej. <code>14, 3, 49, 22, 8, 51</code>). Si se deja vacío, usa el motor físico interno de 54 esferas:
+      <textarea id="txtSecuencias" placeholder="14, 3, 49, 22, 8, 51&#10;7, 33, 19, 41, 2, 54"></textarea>
+      <div style="display:flex; gap:8px; margin-top:6px;">
+        <button id="btnLoadSeq" style="background:#0284c7;">Entrenar con estas Secuencias</button>
+        <button id="btnUseSim" style="background:#475569;">Usar Motor Físico Autónomo</button>
+      </div>
+    </div>
+  </details>
+
+<script>
+// ============================================================================
+// 1. MOTOR FÍSICO OCULTO (Tómbola Neumática de 54 Esferas -> 6 Agujeros)
+// ============================================================================
+const TOTAL_ESFERAS = 54;
+const NUM_PUERTAS = 6;
+
+class MotorNeumaticoOculto {
+  constructor() {
+    this.varianzaFisica = 0.15;
+    this.reiniciarEsferas();
+  }
+
+  reiniciarEsferas() {
+    // Cada esfera (1..54) tiene propiedades físicas ligeramente distintas:
+    // masa (tinta/desgaste), rebote (restitución), arrastre (fricción aire)
+    this.esferas = Array.from({ length: TOTAL_ESFERAS }, (_, i) => {
+      const id = i + 1;
+      const pesoTinta = id >= 10 ? 0.008 : 0.004; // 2 dígitos pesan ligeramente más
+      return {
+        id: id,
+        masa: 1.0 + pesoTinta + (Math.random() - 0.5) * this.varianzaFisica,
+        arrastre: 1.0 + (Math.random() - 0.5) * this.varianzaFisica,
+        rebote: 0.85 + (Math.random() - 0.5) * 0.1
+      };
+    });
+  }
+
+  simularExtraccion(historialPrevio = []) {
+    // Simula el flujo de aire ascendente empujando las 54 esferas hacia los 6 agujeros
+    const disponibles = this.esferas.map(e => {
+      // Fuerza neta ascendente = empuje de aire * arrastre - gravedad * masa + turbulencia
+      const inerciaHistorial = historialPrevio.includes(e.id) ? -0.05 : 0.02;
+      const turbulencia = (Math.random() - 0.5) * 0.35;
+      const velocidadAscenso = (e.arrastre / e.masa) + inerciaHistorial + turbulencia;
+      return { id: e.id, score: velocidadAscenso };
+    });
+
+    // Ordenar por las que alcanzan primero los 6 conductos superiores
+    disponibles.sort((a, b) => b.score - a.score);
+    return disponibles.slice(0, NUM_PUERTAS).map(x => x.id);
+  }
+}
+
+// ============================================================================
+// 2. CEREBRO DE LA IA (Predice los 6 valores en orden y los mapea a las 6 puertas)
+// ============================================================================
+class CerebroAgente {
+  constructor(pesos = null) {
+    // Matriz de pesos: [paso 0..5][esfera 0..53]
+    this.pesos = pesos ? pesos.map(f => [...f]) :
+      Array.from({ length: NUM_PUERTAS }, () =>
+        Array.from({ length: TOTAL_ESFERAS }, () => Math.random() * 0.2)
+      );
+    this.aciertosTotales = 0;
+  }
+
+  predecirSecuencia(ultimasSecuencias) {
+    const elegidos = [];
+    const puntuacionesPorPaso = [];
+
+    for (let paso = 0; paso < NUM_PUERTAS; paso++) {
+      let mejorEsfera = 1;
+      let maxScore = -Infinity;
+
+      for (let e = 0; e < TOTAL_ESFERAS; e++) {
+        const num = e + 1;
+        if (elegidos.includes(num)) continue; // No se puede repetir esfera en la misma extracción
+
+        // Combinar peso aprendido + frecuencia reciente en ese orden exacto
+        let memoria = 0;
+        ultimasSecuencias.forEach((seq, idx) => {
+          if (seq[paso] === num) memoria += 0.15 * (idx + 1);
+        });
+
+        const score = this.pesos[paso][e] + memoria + (Math.random() * 0.05);
+        if (score > maxScore) {
+          maxScore = score;
+          mejorEsfera = num;
+        }
+      }
+      elegidos.push(mejorEsfera);
+    }
+    return elegidos;
+  }
+
+  ajustar(secuenciaReal, secuenciaPredicha, tasaAprendizaje) {
+    for (let paso = 0; paso < NUM_PUERTAS; paso++) {
+      const realIdx = secuenciaReal[paso] - 1;
+      const predIdx = secuenciaPredicha[paso] - 1;
+
+      if (realIdx === predIdx) {
+        // Refuerzo positivo fuerte en la posición exacta
+        this.pesos[paso][realIdx] += tasaAprendizaje * 1.5;
+      } else {
+        // Penalizar el error y reforzar ligeramente el real
+        this.pesos[paso][predIdx] = Math.max(-1, this.pesos[paso][predIdx] - tasaAprendizaje * 0.4);
+        this.pesos[paso][realIdx] += tasaAprendizaje * 0.8;
+      }
+    }
+  }
+}
+
+// ============================================================================
+// 3. CONTROLADOR DEL JUEGO Y ANIMACIÓN DEL PERSONAJE
+// ============================================================================
+const motorFisico = new MotorNeumaticoOculto();
+let cerebro = new CerebroAgente();
+
+let datasetHistorico = [];
+let modoDataset = false;
+let indiceDataset = 0;
+let historialReciente = [];
+
+let intento = 1;
+let recordPuertas = 0;
+let pausado = false;
+let velocidad = 1;
+let tasaAjuste = 0.25;
+
+// Estado visual del personaje y las 6 puertas
+let objetivoActual = [];
+let prediccionActual = [];
+let pasoVisual = 0;        // Qué puerta (0..5) está intentando abrir ahora
+let progresoAnim = 0;      // 0.0 a 1.0 interpolación de movimiento
+let estadoPuertas = Array(NUM_PUERTAS).fill('cerrada'); // 'cerrada' | 'abierta' | 'bloqueada'
+let personajeX = 80;
+let personajeY = 270;
+let sacudida = 0;
+
+function prepararSiguienteRonda() {
+  if (modoDataset && datasetHistorico.length > 0) {
+    objetivoActual = datasetHistorico[indiceDataset % datasetHistorico.length];
+    indiceDataset++;
+  } else {
+    objetivoActual = motorFisico.simularExtraccion(historialReciente[historialReciente.length - 1] || []);
+  }
+
+  prediccionActual = cerebro.predecirSecuencia(historialReciente.slice(-10));
+  pasoVisual = 0;
+  progresoAnim = 0;
+  estadoPuertas = Array(NUM_PUERTAS).fill('cerrada');
+  personajeX = 70;
+}
+
+function actualizarLogica(dt) {
+  if (pausado) return;
+
+  // En velocidades altas, ejecutar múltiples rondas matemáticas por cuadro
+  if (velocidad > 10) {
+    const ciclos = velocidad;
+    for (let c = 0; c < ciclos; c++) {
+      let aciertosRonda = 0;
+      for (let p = 0; p < NUM_PUERTAS; p++) {
+        if (prediccionActual[p] === objetivoActual[p]) aciertosRonda++;
+        else break; // Debe abrirlas en orden estricto
+      }
+      if (aciertosRonda > recordPuertas) recordPuertas = aciertosRonda;
+      cerebro.ajustar(objetivoActual, prediccionActual, tasaAjuste);
+      historialReciente.push(objetivoActual);
+      if (historialReciente.length > 30) historialReciente.shift();
+      intento++;
+      prepararSiguienteRonda();
+    }
+    document.getElementById('uiGen').innerText = intento;
+    document.getElementById('uiBest').innerText = `${recordPuertas} / 6`;
+    return;
+  }
+
+  // Animación paso a paso del personaje yendo hacia cada puerta (1..6)
+  progresoAnim += 0.04 * velocidad;
+  const targetX = 135 + pasoVisual * 125;
+  personajeX += (targetX - personajeX) * 0.18;
+
+  if (sacudida > 0) sacudida *= 0.85;
+
+  if (progresoAnim >= 1.0) {
+    progresoAnim = 0;
+    const acertoPuerta = (prediccionActual[pasoVisual] === objetivoActual[pasoVisual]);
+
+    if (acertoPuerta) {
+      estadoPuertas[pasoVisual] = 'abierta';
+      pasoVisual++;
+      document.getElementById('uiStreak').innerText = `${pasoVisual} / 6`;
+      if (pasoVisual > recordPuertas) {
+        recordPuertas = pasoVisual;
+        document.getElementById('uiBest').innerText = `${recordPuertas} / 6`;
+      }
+      // Si abrió las 6 puertas en orden:
+      if (pasoVisual >= NUM_PUERTAS) {
+        cerebro.ajustar(objetivoActual, prediccionActual, tasaAjuste);
+        historialReciente.push(objetivoActual);
+        intento++;
+        document.getElementById('uiGen').innerText = intento;
+        prepararSiguienteRonda();
+      }
+    } else {
+      // Falló el orden o la puerta: rebota, ajusta pesos y empieza nuevo intento
+      estadoPuertas[pasoVisual] = 'bloqueada';
+      sacudida = 10;
+      cerebro.ajustar(objetivoActual, prediccionActual, tasaAjuste);
+      historialReciente.push(objetivoActual);
+      if (historialReciente.length > 30) historialReciente.shift();
+      intento++;
+      document.getElementById('uiGen').innerText = intento;
+      document.getElementById('uiStreak').innerText = `0 / 6`;
+      prepararSiguienteRonda();
+    }
+  }
+}
+
+// ============================================================================
+// 4. RENDERIZADO VISUAL (Solo Personaje y Puertas, cero datos sensibles)
+// ============================================================================
+const canvas = document.getElementById('stage');
+const ctx = canvas.getContext('2d');
+
+function dibujarEscena() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Fondo arquitectónico minimalista (pasillo y suelo)
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 295, canvas.width, 65);
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, 295); ctx.lineTo(canvas.width, 295); ctx.stroke();
+
+  // Dibujar las 6 Puertas secuenciales
+  for (let i = 0; i < NUM_PUERTAS; i++) {
+    const x = 100 + i * 125;
+    const y = 135;
+    const w = 72;
+    const h = 160;
+    const estado = estadoPuertas[i];
+
+    // Marco de la puerta
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(x - 5, y - 5, w + 10, h + 5);
+
+    if (estado === 'abierta') {
+      // Puerta abierta con resplandor verde
+      ctx.fillStyle = '#064e3b';
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(x, y, w, h);
+      // Hoja de puerta abierta en perspectiva
+      ctx.fillStyle = '#10b981';
+      ctx.fillRect(x, y, 14, h);
+    } else if (estado === 'bloqueada') {
+      ctx.fillStyle = '#450a0a';
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(x, y, w, h);
+    } else {
+      // Puerta cerrada esperando turno
+      ctx.fillStyle = i === pasoVisual ? '#1e3a8a' : '#172033';
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = i === pasoVisual ? '#38bdf8' : '#334155';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x, y, w, h);
+      // Picaporte
+      ctx.fillStyle = '#94a3b8';
+      ctx.beginPath(); ctx.arc(x + w - 14, y + h / 2, 4, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // Número de orden de la puerta (1 al 6)
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText(`PUERTA ${i + 1}`, x + 4, y - 14);
+  }
+
+  // Dibujar Personaje (Agente estilizado)
+  const offsetShake = (Math.random() - 0.5) * sacudida;
+  const px = personajeX + offsetShake;
+  const py = personajeY - Math.abs(Math.sin(progresoAnim * Math.PI)) * 12; // Pequeño paso al caminar
+
+  // Sombra
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.beginPath(); ctx.ellipse(px, 295, 16, 5, 0, 0, Math.PI * 2); ctx.fill();
+
+  // Cuerpo
+  ctx.fillStyle = '#38bdf8';
+  ctx.beginPath(); ctx.roundRect(px - 12, py - 22, 24, 34, 8); ctx.fill();
+
+  // Cabeza
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath(); ctx.arc(px, py - 34, 11, 0, Math.PI * 2); ctx.fill();
+
+  // Visor / Ojos mirando hacia la derecha
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(px + 2, py - 37, 7, 4);
+}
+
+function loop() {
+  actualizarLogica();
+  dibujarEscena();
+  requestAnimationFrame(loop);
+}
+
+// ============================================================================
+// 5. EVENTOS Y CONEXIÓN JSON CON COLAB
+// ============================================================================
+document.getElementById('rngSpeed').oninput = (e) => {
+  velocidad = +e.target.value;
+  document.getElementById('lblSpeed').innerText = velocidad + 'x';
+};
+document.getElementById('rngPhys').oninput = (e) => {
+  motorFisico.varianzaFisica = +e.target.value / 100;
+  motorFisico.reiniciarEsferas();
+  document.getElementById('lblPhys').innerText = motorFisico.varianzaFisica.toFixed(2);
+};
+document.getElementById('rngMut').oninput = (e) => {
+  tasaAjuste = +e.target.value / 100;
+  document.getElementById('lblMut').innerText = tasaAjuste.toFixed(2);
+};
+document.getElementById('btnPause').onclick = (e) => {
+  pausado = !pausado;
+  e.target.innerText = pausado ? 'Reanudar' : 'Pausar';
+};
+document.getElementById('btnReset').onclick = () => {
+  cerebro = new CerebroAgente();
+  motorFisico.reiniciarEsferas();
+  intento = 1; recordPuertas = 0; historialReciente = [];
+  document.getElementById('uiGen').innerText = '1';
+  document.getElementById('uiBest').innerText = '0 / 6';
+  prepararSiguienteRonda();
+};
+
+document.getElementById('btnLoadSeq').onclick = () => {
+  const lines = document.getElementById('txtSecuencias').value.trim().split('\n');
+  const parsed = [];
+  for (let line of lines) {
+    const nums = line.split(/[\s,]+/).map(Number).filter(n => n >= 1 && n <= TOTAL_ESFERAS);
+    if (nums.length >= NUM_PUERTAS) parsed.push(nums.slice(0, NUM_PUERTAS));
+  }
+  if (parsed.length > 0) {
+    datasetHistorico = parsed;
+    modoDataset = true;
+    indiceDataset = 0;
+    prepararSiguienteRonda();
+    alert(`Cargadas ${parsed.length} secuencias reales en el motor interno.`);
+  }
+};
+
+document.getElementById('btnUseSim').onclick = () => {
+  modoDataset = false;
+  prepararSiguienteRonda();
+};
+
+document.getElementById('btnExport').onclick = () => {
+  const payload = { esferas: TOTAL_ESFERAS, puertas: NUM_PUERTAS, pesos: cerebro.pesos };
+  const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'doorkeeper_weights.json';
+  a.click();
+};
+
+document.getElementById('btnImport').onclick = () => document.getElementById('fileInput').click();
+document.getElementById('fileInput').onchange = (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const r = new FileReader();
+  r.onload = (ev) => {
+    const data = JSON.parse(ev.target.result);
+    if (data.pesos) {
+      cerebro = new CerebroAgente(data.pesos);
+      prepararSiguienteRonda();
+    }
+  };
+  r.readAsText(file);
+};
+
+prepararSiguienteRonda();
+loop();
+</script>
+</body>
+</html>
